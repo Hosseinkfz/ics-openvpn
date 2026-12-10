@@ -5,7 +5,7 @@
 
 <resources>
 
-    <style name="blinkt.baseTheme" parent="android:Theme.DeviceDefault" />
+    <style name="blinkt.baseTheme" parent="android:Theme.DeviceDefault.NoActionBar" />
 
     <style name="blinkt.dialog" parent="android:Theme.DeviceDefault.Dialog" />
 
