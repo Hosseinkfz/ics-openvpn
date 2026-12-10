@@ -13,6 +13,8 @@
 package de.blinkt.openvpn.activities
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -50,6 +52,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,10 +88,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -156,6 +161,11 @@ open class NotImplemented : ComponentActivity() {
     private val errorState = mutableStateOf<String?>(null)
     private val coreDetailState = mutableStateOf<String?>(null)
 
+    // False until the background profile import/migration thread has
+    // finished; connecting before that could start a profile that is
+    // about to be deleted/recreated by the migration.
+    private val profilesReadyState = mutableStateOf(false)
+
     private var pendingProfile: VpnProfile? = null
     private var listenersRegistered = false
     private var generation = 0
@@ -176,7 +186,12 @@ open class NotImplemented : ComponentActivity() {
     private val connectTimeout = Runnable {
         if (phaseState.value == UiPhase.Connecting) {
             errorState.value = failureMessage("اتصال طول کشید و پاسخی از سرور نیامد؛ دوباره تلاش کنید")
-            disconnectInternal(preserveError = true)
+            // The core never got past its first state (e.g. stuck at
+            // VPN_GENERATE_CONFIG with no management thread), so a
+            // polite stopVPN would never confirm. Force-stop the
+            // service and land in a truthful Idle instead of sitting
+            // in Stopping forever.
+            forceStopWedgedService()
         }
     }
 
@@ -193,14 +208,13 @@ open class NotImplemented : ComponentActivity() {
             requestStopFromService()
             mainHandler.postDelayed(stopCheck, 4000)
         } else {
-            // The core never confirmed the stop. Restore a truthful,
-            // tappable state instead of leaving the button stuck.
-            phaseState.value = when (level) {
-                ConnectionStatus.LEVEL_CONNECTED -> UiPhase.Connected
-                else -> UiPhase.Connecting
-            }
-            if (phaseState.value == UiPhase.Connecting) scheduleConnectTimeout()
+            // The core never confirmed the stop (wedged service, dead
+            // management thread, ...). Force-stop the service and go
+            // Idle: the user asked for a disconnect, and a fresh tap
+            // must start from a clean service rather than reviving a
+            // Connecting state that will never resolve.
             errorState.value = "قطع اتصال پاسخ نداد؛ برای تلاش دوباره دکمه را بزنید"
+            forceStopWedgedService()
         }
     }
 
@@ -267,6 +281,13 @@ open class NotImplemented : ComponentActivity() {
         override fun setConnectedVPN(uuid: String?) {
             mainHandler.post {
                 if (isDestroyed) return@post
+                if (!uuid.isNullOrEmpty() && phaseState.value == UiPhase.Idle &&
+                    System.currentTimeMillis() - stopRequestedAt < 2500
+                ) {
+                    // Late callback from the attempt we just
+                    // force-stopped; ignore it entirely.
+                    return@post
+                }
                 connectedUuidState.value = uuid
                 if (!uuid.isNullOrEmpty() && phaseState.value == UiPhase.Idle &&
                     coreLevelState.value != ConnectionStatus.LEVEL_NOTCONNECTED
@@ -421,11 +442,14 @@ open class NotImplemented : ComponentActivity() {
         val now = System.currentTimeMillis()
         when (level) {
             ConnectionStatus.LEVEL_CONNECTED -> {
-                if (phaseState.value == UiPhase.Stopping &&
+                if ((phaseState.value == UiPhase.Stopping ||
+                        phaseState.value == UiPhase.Idle) &&
                     now - stopRequestedAt < 2500
                 ) {
-                    // Stale replay right after a stop request; the
-                    // stop check restores Connected if it truly lives.
+                    // Stale replay right after a stop/force-stop; a
+                    // genuine new connection cannot reach Connected
+                    // this fast, and the stop check / fresh attempt
+                    // will surface the truthful state.
                     return
                 }
                 mainHandler.removeCallbacks(connectTimeout)
@@ -442,6 +466,13 @@ open class NotImplemented : ComponentActivity() {
             ConnectionStatus.LEVEL_START,
             ConnectionStatus.LEVEL_VPNPAUSED,
             ConnectionStatus.LEVEL_WAITING_FOR_USER_INPUT -> {
+                if (phaseState.value == UiPhase.Idle &&
+                    now - stopRequestedAt < 2500
+                ) {
+                    // Queued stale state from the attempt we just
+                    // force-stopped; do not resurrect Connecting.
+                    return
+                }
                 if (phaseState.value != UiPhase.Stopping &&
                     phaseState.value != UiPhase.Connected
                 ) {
@@ -484,6 +515,16 @@ open class NotImplemented : ComponentActivity() {
     private fun failureMessage(base: String): String {
         val detail = coreDetailState.value?.takeIf { it.isNotBlank() }
         return if (detail == null) base else base + "\nجزئیات هسته: " + detail
+    }
+
+    // Short, credential-free exception summary for the error line, so
+    // a synchronous start failure is diagnosable from a screenshot
+    // instead of hiding behind a generic message.
+    private fun exceptionDetail(e: Exception): String {
+        val name = e.javaClass.simpleName
+        val message = e.message?.trim()?.takeIf { it.isNotEmpty() }
+        val combined = if (message == null) name else name + ": " + message
+        return combined.take(140)
     }
 
     private fun finishStopped() {
@@ -611,7 +652,14 @@ open class NotImplemented : ComponentActivity() {
             } catch (e: Exception) {
                 VpnStatus.logException("VPN MUSE import failed", e)
             }
-            mainHandler.post { if (!isDestroyed) refreshProfiles() }
+            // Always release the connect gate, even if import failed:
+            // a permanently blocked connect button would be worse.
+            mainHandler.post {
+                if (!isDestroyed) {
+                    profilesReadyState.value = true
+                    refreshProfiles()
+                }
+            }
         }.start()
     }
 
@@ -674,6 +722,12 @@ open class NotImplemented : ComponentActivity() {
     }
 
     private fun connectTo(profile: VpnProfile) {
+        if (!profilesReadyState.value) {
+            // Import/migration still running on its background thread;
+            // starting now could race a profile being recreated.
+            errorState.value = "در حال آماده‌سازی سرورها؛ چند لحظه صبر کنید"
+            return
+        }
         generation++
         selectedUuidState.value = profile.uuidString
         prefs.edit()
@@ -723,7 +777,7 @@ open class NotImplemented : ComponentActivity() {
             VpnStatus.logException(e)
             mainHandler.removeCallbacks(connectTimeout)
             phaseState.value = UiPhase.Idle
-            errorState.value = "شروع اتصال ناموفق بود؛ دوباره تلاش کنید"
+            errorState.value = "شروع اتصال ناموفق بود: " + exceptionDetail(e)
         }
     }
 
@@ -736,7 +790,7 @@ open class NotImplemented : ComponentActivity() {
             VpnStatus.logException(e)
             mainHandler.removeCallbacks(connectTimeout)
             phaseState.value = UiPhase.Idle
-            errorState.value = "شروع اتصال ناموفق بود؛ دوباره تلاش کنید"
+            errorState.value = "شروع اتصال ناموفق بود: " + exceptionDetail(e)
         }
     }
 
@@ -783,6 +837,27 @@ open class NotImplemented : ComponentActivity() {
                 if (!bindRequested) forceStopFallback()
             }
         }
+    }
+
+    // Terminal cleanup for a wedged attempt: the service is destroyed
+    // (unbind + stopService via forceStopFallback, which also rebinds
+    // afterwards so state keeps flowing) and the UI ends truthfully
+    // Idle, so the next tap starts a clean service. The current
+    // errorState is preserved for the user to read/screenshot.
+    private fun forceStopWedgedService() {
+        generation++
+        stopRequestedAt = System.currentTimeMillis()
+        mainHandler.removeCallbacks(connectTimeout)
+        mainHandler.removeCallbacks(stopCheck)
+        disconnectPending = false
+        pendingProfile = null
+        try {
+            ProfileManager.setConnectedVpnProfileDisconnected(this)
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+        }
+        forceStopFallback()
+        finishStopped()
     }
 
     private fun forceStopFallback() {
@@ -841,10 +916,12 @@ private fun MuseApp(
     val scope = rememberCoroutineScope()
     var showServers by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = showServers || showAbout) {
+    BackHandler(enabled = showServers || showAbout || showLog) {
         showServers = false
         showAbout = false
+        showLog = false
     }
 
     ModalNavigationDrawer(
@@ -888,6 +965,7 @@ private fun MuseApp(
                 onMenu = { scope.launch { drawerState.open() } },
                 onMainButton = onMainButton,
                 onSelectedRow = { showServers = true },
+                onLogClick = { showLog = true },
             )
             if (showServers) {
                 ServerListOverlay(
@@ -902,6 +980,9 @@ private fun MuseApp(
                     },
                 )
             }
+            if (showLog) {
+                LogOverlay(onClose = { showLog = false })
+            }
         }
     }
 
@@ -914,7 +995,7 @@ private fun MuseApp(
             title = { Text("VPN MUSE") },
             text = {
                 Text(
-                    "نسخهٔ ۱.۱\n" +
+                    "نسخهٔ ۱.۲\n" +
                         "اتصال امن با سرورهای OpenVPN؛ با یک لمس وصل شوید و با لمس سرور دیگر جابه‌جا شوید.\n\n" +
                         "هستهٔ اتصال بر پایهٔ پروژهٔ متن‌باز ics-openvpn (مجوز GPLv2) است."
                 )
@@ -991,7 +1072,7 @@ private fun DrawerContent(
         )
 
         Spacer(Modifier.weight(1f))
-        Text("نسخهٔ ۱.۱", fontSize = 12.sp, color = TextSoft)
+        Text("نسخهٔ ۱.۲", fontSize = 12.sp, color = TextSoft)
     }
 }
 
@@ -1012,6 +1093,7 @@ private fun HomeContent(
     onMenu: () -> Unit,
     onMainButton: () -> Unit,
     onSelectedRow: () -> Unit,
+    onLogClick: () -> Unit,
 ) {
     val connectedProfile = profiles.firstOrNull { it.uuidString == connectedUuid }
     val selectedProfile = connectedProfile
@@ -1054,6 +1136,21 @@ private fun HomeContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     MenuIcon()
+                }
+                // Log viewer entry, opposite the menu button; same
+                // height as the header row so the fitted layout and
+                // its total height do not change.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PanelSoft.copy(alpha = 0.88f))
+                        .border(1.dp, LineBlue, RoundedCornerShape(12.dp))
+                        .clickable { onLogClick() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("لاگ", fontSize = 13.sp, color = BrightBlue)
                 }
             }
 
@@ -1527,6 +1624,177 @@ private fun ServerListOverlay(
                     item { Spacer(Modifier.height(28.dp)) }
                 }
             }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// In-app core log viewer. The log buffer lives in VpnStatus and is
+// fed cross-process by the application-level StatusListener, so the
+// UI process can read the native core's own log lines — the only way
+// to see why a connection wedges (e.g. stuck at VPN_GENERATE_CONFIG)
+// without adb. Lines mentioning passwords are dropped before display
+// or copy as a safety filter, even though upstream does not log
+// credentials.
+// ----------------------------------------------------------------------
+
+private fun readLogLines(context: Context): List<String> {
+    return try {
+        VpnStatus.getlogbuffer()
+            .mapNotNull { item ->
+                try {
+                    item.getString(context)
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            .filter { line -> !line.contains("password", ignoreCase = true) }
+            .takeLast(80)
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
+@Composable
+private fun LogOverlay(onClose: () -> Unit) {
+    val context = LocalContext.current
+    var lines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var copied by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    // Poll once a second while open; the effect is cancelled when the
+    // overlay leaves composition.
+    LaunchedEffect(Unit) {
+        while (true) {
+            lines = readLogLines(context)
+            delay(1000)
+        }
+    }
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) {
+            try {
+                listState.scrollToItem(lines.lastIndex)
+            } catch (e: Exception) {
+                // List not laid out yet; next refresh retries.
+            }
+        }
+    }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = BgBottom.copy(alpha = 0.98f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp),
+        ) {
+            Spacer(Modifier.height(24.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "لاگ اتصال",
+                    fontSize = 25.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextMain,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PanelSoft)
+                        .border(1.dp, LineBlue, RoundedCornerShape(12.dp))
+                        .clickable {
+                            try {
+                                val clipboard = context.getSystemService(
+                                    Context.CLIPBOARD_SERVICE
+                                ) as ClipboardManager
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText(
+                                        "VPN MUSE log",
+                                        lines.joinToString("\n"),
+                                    )
+                                )
+                                copied = true
+                            } catch (e: Exception) {
+                                // Clipboard unavailable; leave the
+                                // button label unchanged.
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (copied) "کپی شد" else "کپی لاگ",
+                        fontSize = 13.sp,
+                        color = if (copied) Green else BrightBlue,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(PanelSoft)
+                        .border(1.dp, LineBlue, CircleShape)
+                        .clickable { onClose() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("✕", fontSize = 19.sp, color = TextMain)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "آخرین خط‌های لاگ هسته؛ برای عیب‌یابی اسکرین‌شات بگیرید یا کپی کنید",
+                fontSize = 13.sp,
+                color = TextSoft,
+            )
+            Spacer(Modifier.height(14.dp))
+
+            if (lines.isEmpty()) {
+                Text("لاگی ثبت نشده است", color = TextSoft)
+            } else {
+                // Log text is English/technical: force LTR inside the
+                // RTL chrome so lines read and wrap correctly.
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides LayoutDirection.Ltr
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Panel.copy(alpha = 0.88f))
+                            .border(
+                                1.dp,
+                                LineBlue.copy(alpha = 0.65f),
+                                RoundedCornerShape(16.dp),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        items(lines) { line ->
+                            Text(
+                                text = line,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = TextSoft,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
