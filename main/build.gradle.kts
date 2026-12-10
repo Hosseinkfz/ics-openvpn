@@ -51,8 +51,8 @@ android {
         minSdk = 23
         targetSdk = 36
         //targetSdkPreview = "UpsideDownCake"
-        versionCode = 227
-        versionName = "1.1"
+        versionCode = 228
+        versionName = "1.2"
         externalNativeBuild {
             cmake {
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a")
