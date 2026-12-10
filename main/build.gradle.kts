@@ -9,6 +9,7 @@ import org.gradle.api.tasks.TaskProvider
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
 }
 
 fun obtainTestBuildType(): String {
@@ -24,6 +25,7 @@ android {
     buildFeatures {
         aidl = true
         buildConfig = true
+        compose = true
     }
     namespace = "de.blinkt.openvpn"
     compileSdk = 36
@@ -38,11 +40,9 @@ android {
         //targetSdkPreview = "UpsideDownCake"
         versionCode = 225
         versionName = "0.7.69"
-ndk {
-abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-}
         externalNativeBuild {
             cmake {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
                 //arguments+= "-DCMAKE_VERBOSE_MAKEFILE=1"
             }
         }
@@ -290,6 +290,12 @@ dependencies {
     uiImplementation(libs.mpandroidchart)
     uiImplementation(libs.square.okhttp)
 
+    skeletonImplementation(platform(libs.androidx.compose.bom))
+    skeletonImplementation(libs.androidx.compose.ui)
+    skeletonImplementation(libs.androidx.compose.ui.graphics)
+    skeletonImplementation(libs.androidx.compose.material3)
+    skeletonImplementation(libs.androidx.activity.compose)
+
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.junit)
     testImplementation(libs.kotlin)
@@ -300,3 +306,6 @@ dependencies {
 
 fun DependencyHandler.uiImplementation(dependencyNotation: Any): Dependency? =
     add("uiImplementation", dependencyNotation)
+
+fun DependencyHandler.skeletonImplementation(dependencyNotation: Any): Dependency? =
+    add("skeletonImplementation", dependencyNotation)
