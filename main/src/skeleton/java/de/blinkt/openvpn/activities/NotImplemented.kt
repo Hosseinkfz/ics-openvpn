@@ -178,7 +178,7 @@ open class NotImplemented : ComponentActivity() {
         }
     }
 
-    private val stopCheck = Runnable {
+    private val stopCheck: Runnable = Runnable {
         if (phaseState.value != UiPhase.Stopping) return@Runnable
         val level = coreLevelState.value
         if (level == ConnectionStatus.LEVEL_NOTCONNECTED ||
