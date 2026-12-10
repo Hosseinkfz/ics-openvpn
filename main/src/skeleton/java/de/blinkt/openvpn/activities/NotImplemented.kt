@@ -1,13 +1,13 @@
 /*
- * KFZ VPN — main (and only) screen of the skeleton build.
+ * VPN MUSE — main screen of the skeleton build.
  *
- * Written from scratch for KFZ VPN on top of the ics-openvpn core
- * (GPLv2, same license as the core). UI design inspired by common
- * Persian VPN apps; no third-party UI code is copied.
+ * Written from scratch on top of the ics-openvpn core (GPLv2, same
+ * license as the core). The visual style follows the reference
+ * screenshots supplied by the user; no third-party UI code is copied.
  *
  * The class keeps the name/package of the skeleton stub it replaces
  * (de.blinkt.openvpn.activities.NotImplemented) because the skeleton
- * AndroidManifest and the LogWindow stub reference it.
+ * AndroidManifest and the LogWindow alias reference it.
  */
 
 package de.blinkt.openvpn.activities
@@ -19,33 +19,53 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.net.VpnService
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
-import android.os.RemoteException
+import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -53,16 +73,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.blinkt.openvpn.R
 import de.blinkt.openvpn.VpnProfile
 import de.blinkt.openvpn.core.ConfigParser
 import de.blinkt.openvpn.core.ConnectionStatus
@@ -73,42 +106,143 @@ import de.blinkt.openvpn.core.VPNLaunchHelper
 import de.blinkt.openvpn.core.VpnStatus
 import java.io.InputStreamReader
 import java.util.Locale
+import kotlin.math.sin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-data class KfzServer(val asset: String, val displayName: String, val flag: String, val source: String)
+private data class MuseServer(val asset: String, val displayName: String, val flag: String)
 
-val KFZ_SERVERS: List<KfzServer> = listOf(
-    KfzServer("albania.ovpn", "آلبانی", "🇦🇱", "Pro_nic"),
-    KfzServer("iran.ovpn", "ایران", "🇮🇷", "Pro_nic"),
-    KfzServer("peru.ovpn", "پرو", "🇵🇪", "Pro_nic"),
-    KfzServer("denmark.ovpn", "دانمارک", "🇩🇰", "Pro_nic"),
-    KfzServer("india.ovpn", "هند", "🇮🇳", "Pro_nic"),
-    KfzServer("italy.ovpn", "ایتالیا", "🇮🇹", "Pro_nic"),
-    KfzServer("morocco.ovpn", "مراکش", "🇲🇦", "Pro_nic"),
-    KfzServer("ukraine.ovpn", "اوکراین", "🇺🇦", "Pro_nic"),
-    KfzServer("cloudaxis.ovpn", "سرور شخصی (CloudAxis)", "🖥️", "شخصی"),
+private val MUSE_SERVERS: List<MuseServer> = listOf(
+    MuseServer("albania.ovpn", "آلبانی", "🇦🇱"),
+    MuseServer("iran.ovpn", "ایران", "🇮🇷"),
+    MuseServer("peru.ovpn", "پرو", "🇵🇪"),
+    MuseServer("denmark.ovpn", "دانمارک", "🇩🇰"),
+    MuseServer("india.ovpn", "هند", "🇮🇳"),
+    MuseServer("italy.ovpn", "ایتالیا", "🇮🇹"),
+    MuseServer("morocco.ovpn", "مراکش", "🇲🇦"),
+    MuseServer("ukraine.ovpn", "اوکراین", "🇺🇦"),
+    MuseServer("cloudaxis.ovpn", "سرور شخصی", "🖥️"),
 )
+
+private enum class UiPhase { Idle, Connecting, Connected, Stopping }
+
+private val BgTop = Color(0xFF07111F)
+private val BgBottom = Color(0xFF020711)
+private val Panel = Color(0xFF0A1728)
+private val PanelSoft = Color(0xFF0D1D33)
+private val LineBlue = Color(0xFF1D4E7A)
+private val GlowBlue = Color(0xFF1E9BFF)
+private val BrightBlue = Color(0xFF55C7FF)
+private val TextMain = Color(0xFFF2F7FF)
+private val TextSoft = Color(0xFF9FB6CC)
+private val Green = Color(0xFF35E0A1)
+private val Red = Color(0xFFFF6B6B)
+private val Gold = Color(0xFFF4B942)
 
 open class NotImplemented : ComponentActivity() {
 
-    private val levelState = mutableStateOf(ConnectionStatus.LEVEL_NOTCONNECTED)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val phaseState = mutableStateOf(UiPhase.Idle)
+    private val coreLevelState = mutableStateOf(ConnectionStatus.LEVEL_NOTCONNECTED)
     private val connectedUuidState = mutableStateOf<String?>(null)
     private val bytesInState = mutableLongStateOf(0L)
     private val bytesOutState = mutableLongStateOf(0L)
+    private val rateInState = mutableLongStateOf(0L)
+    private val rateOutState = mutableLongStateOf(0L)
     private val profilesState = mutableStateOf<List<VpnProfile>>(emptyList())
     private val selectedUuidState = mutableStateOf<String?>(null)
     private val connectedSinceState = mutableLongStateOf(0L)
+    private val errorState = mutableStateOf<String?>(null)
 
     private var pendingProfile: VpnProfile? = null
+    private var listenersRegistered = false
+    private var generation = 0
+    private var connectStartedAt = 0L
+    private var stopRequestedAt = 0L
+    private var stopAttempts = 0
+    private var lastByteAt = 0L
+    private var lastBytesIn = 0L
+    private var lastBytesOut = 0L
 
-    private val prefs by lazy { getSharedPreferences("kfz_vpn", Context.MODE_PRIVATE) }
+    private var service: IOpenVPNServiceInternal? = null
+    private var bindRequested = false
+    private var disconnectPending = false
+
+    private val prefs by lazy { getSharedPreferences("vpn_muse", Context.MODE_PRIVATE) }
+
+    private val connectTimeout = Runnable {
+        if (phaseState.value == UiPhase.Connecting) {
+            errorState.value = "اتصال طول کشید و پاسخی از سرور نیامد؛ دوباره تلاش کنید"
+            disconnectInternal(preserveError = true)
+        }
+    }
+
+    private val stopCheck = Runnable {
+        if (phaseState.value != UiPhase.Stopping) return@Runnable
+        val level = coreLevelState.value
+        if (level == ConnectionStatus.LEVEL_NOTCONNECTED ||
+            level == ConnectionStatus.LEVEL_AUTH_FAILED ||
+            level == ConnectionStatus.LEVEL_NONETWORK
+        ) {
+            finishStopped()
+        } else if (stopAttempts < 2) {
+            stopAttempts++
+            requestStopFromService()
+            mainHandler.postDelayed(stopCheck, 4000)
+        } else {
+            // The core never confirmed the stop. Restore a truthful,
+            // tappable state instead of leaving the button stuck.
+            phaseState.value = when (level) {
+                ConnectionStatus.LEVEL_CONNECTED -> UiPhase.Connected
+                else -> UiPhase.Connecting
+            }
+            if (phaseState.value == UiPhase.Connecting) scheduleConnectTimeout()
+            errorState.value = "قطع اتصال پاسخ نداد؛ برای تلاش دوباره دکمه را بزنید"
+        }
+    }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            mainHandler.post {
+                if (isDestroyed) return@post
+                service = try {
+                    IOpenVPNServiceInternal.Stub.asInterface(binder)
+                } catch (e: Exception) {
+                    VpnStatus.logException(e)
+                    null
+                }
+                if (disconnectPending) {
+                    disconnectPending = false
+                    requestStopFromService()
+                }
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            mainHandler.post {
+                service = null
+                if (phaseState.value == UiPhase.Stopping) {
+                    // Process died while stopping: that is a stop.
+                    finishStopped()
+                }
+            }
+        }
+
+    }
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val profile = pendingProfile
             pendingProfile = null
             if (result.resultCode == Activity.RESULT_OK && profile != null) {
-                VPNLaunchHelper.startOpenVpn(profile, baseContext, "KFZ VPN", true)
+                startProfileSafely(profile)
+            } else {
+                phaseState.value = UiPhase.Idle
+                mainHandler.removeCallbacks(connectTimeout)
+                if (result.resultCode != Activity.RESULT_OK) {
+                    errorState.value = "اجازهٔ VPN داده نشد"
+                }
             }
         }
 
@@ -121,59 +255,70 @@ open class NotImplemented : ComponentActivity() {
             intent: Intent?,
         ) {
             val lvl = level ?: ConnectionStatus.LEVEL_NOTCONNECTED
-            levelState.value = lvl
-            when (lvl) {
-                ConnectionStatus.LEVEL_CONNECTED -> {
-                    if (connectedSinceState.longValue == 0L) {
-                        val now = System.currentTimeMillis()
-                        connectedSinceState.longValue = now
-                        prefs.edit().putLong("connected_since", now).apply()
-                    }
-                }
-                ConnectionStatus.LEVEL_NOTCONNECTED -> {
-                    connectedSinceState.longValue = 0L
-                    prefs.edit().remove("connected_since").apply()
-                }
-                else -> Unit
-            }
+            mainHandler.post { onCoreLevel(lvl) }
         }
 
         override fun setConnectedVPN(uuid: String?) {
-            connectedUuidState.value = uuid
+            mainHandler.post {
+                if (isDestroyed) return@post
+                connectedUuidState.value = uuid
+                if (!uuid.isNullOrEmpty() && phaseState.value == UiPhase.Idle &&
+                    coreLevelState.value != ConnectionStatus.LEVEL_NOTCONNECTED
+                ) {
+                    phaseState.value = UiPhase.Connecting
+                    scheduleConnectTimeout()
+                }
+            }
         }
     }
 
     private val byteCountListener = object : VpnStatus.ByteCountListener {
         override fun updateByteCount(inBytes: Long, outBytes: Long, diffIn: Long, diffOut: Long) {
-            bytesInState.longValue = inBytes
-            bytesOutState.longValue = outBytes
+            mainHandler.post {
+                if (isDestroyed) return@post
+                val now = System.currentTimeMillis()
+                if (lastByteAt > 0 && now > lastByteAt &&
+                    phaseState.value != UiPhase.Idle
+                ) {
+                    val elapsed = (now - lastByteAt).coerceAtLeast(1)
+                    rateInState.longValue =
+                        ((inBytes - lastBytesIn).coerceAtLeast(0) * 1000 / elapsed)
+                    rateOutState.longValue =
+                        ((outBytes - lastBytesOut).coerceAtLeast(0) * 1000 / elapsed)
+                }
+                lastByteAt = now
+                lastBytesIn = inBytes
+                lastBytesOut = outBytes
+                bytesInState.longValue = inBytes
+                bytesOutState.longValue = outBytes
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         selectedUuidState.value = prefs.getString("selected_uuid", null)
         connectedSinceState.longValue = prefs.getLong("connected_since", 0L)
-
         importProfilesIfNeeded()
 
         setContent {
-            MaterialTheme(colorScheme = kfzDarkColors()) {
+            MaterialTheme(colorScheme = museDarkColors()) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        KfzHomeScreen(
-                            level = levelState.value,
-                            profiles = profilesState.value,
-                            selectedUuid = selectedUuidState.value,
-                            connectedUuid = connectedUuidState.value,
-                            bytesIn = bytesInState.longValue,
-                            bytesOut = bytesOutState.longValue,
-                            connectedSince = connectedSinceState.longValue,
-                            onConnectButton = { onConnectButton() },
-                            onServerTap = { profile -> connectTo(profile) },
-                        )
-                    }
+                    MuseApp(
+                        phase = phaseState.value,
+                        coreLevel = coreLevelState.value,
+                        profiles = profilesState.value,
+                        selectedUuid = selectedUuidState.value,
+                        connectedUuid = connectedUuidState.value,
+                        bytesIn = bytesInState.longValue,
+                        bytesOut = bytesOutState.longValue,
+                        rateIn = rateInState.longValue,
+                        rateOut = rateOutState.longValue,
+                        connectedSince = connectedSinceState.longValue,
+                        error = errorState.value,
+                        onMainButton = { onMainButton() },
+                        onServerTap = { profile -> onServerTap(profile) },
+                    )
                 }
             }
         }
@@ -181,15 +326,161 @@ open class NotImplemented : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        VpnStatus.addStateListener(stateListener)
-        VpnStatus.addByteCountListener(byteCountListener)
+        registerListenersSafely()
+        bindServiceSafely()
         refreshProfiles()
     }
 
     override fun onStop() {
-        VpnStatus.removeStateListener(stateListener)
-        VpnStatus.removeByteCountListener(byteCountListener)
+        unregisterListenersSafely()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(connectTimeout)
+        mainHandler.removeCallbacks(stopCheck)
+        unregisterListenersSafely()
+        unbindServiceSafely()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------
+    // Listeners and service binding — every path guarded. The upstream
+    // MinimalUI keeps one persistent binding; v1 created a fresh
+    // one-shot ServiceConnection per disconnect tap, which could be
+    // left dangling if the :openvpn process died or the activity was
+    // recreated before the callback arrived.
+    // ------------------------------------------------------------------
+
+    private fun registerListenersSafely() {
+        if (listenersRegistered) return
+        try {
+            VpnStatus.addStateListener(stateListener)
+            VpnStatus.addByteCountListener(byteCountListener)
+            listenersRegistered = true
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+        }
+    }
+
+    private fun unregisterListenersSafely() {
+        if (!listenersRegistered) return
+        listenersRegistered = false
+        try {
+            VpnStatus.removeStateListener(stateListener)
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+        }
+        try {
+            VpnStatus.removeByteCountListener(byteCountListener)
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+        }
+    }
+
+    private fun bindServiceSafely() {
+        if (bindRequested) return
+        try {
+            val intent = Intent(this, OpenVPNService::class.java)
+            intent.action = OpenVPNService.START_SERVICE
+            bindRequested = bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        } catch (e: Exception) {
+            bindRequested = false
+            VpnStatus.logException(e)
+        }
+    }
+
+    private fun unbindServiceSafely() {
+        if (!bindRequested) return
+        bindRequested = false
+        service = null
+        try {
+            unbindService(serviceConnection)
+        } catch (e: Exception) {
+            // Already unbound by the system (process death etc.).
+            VpnStatus.logException(e)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Core state -> UI phase. A local phase is kept so the button
+    // always responds even if the core is silent, replaying stale
+    // states, or stuck in an unexpected level.
+    // ------------------------------------------------------------------
+
+    private fun onCoreLevel(level: ConnectionStatus) {
+        if (isDestroyed) return
+        coreLevelState.value = level
+        val now = System.currentTimeMillis()
+        when (level) {
+            ConnectionStatus.LEVEL_CONNECTED -> {
+                if (phaseState.value == UiPhase.Stopping &&
+                    now - stopRequestedAt < 2500
+                ) {
+                    // Stale replay right after a stop request; the
+                    // stop check restores Connected if it truly lives.
+                    return
+                }
+                mainHandler.removeCallbacks(connectTimeout)
+                mainHandler.removeCallbacks(stopCheck)
+                phaseState.value = UiPhase.Connected
+                errorState.value = null
+                if (connectedSinceState.longValue == 0L) {
+                    connectedSinceState.longValue = now
+                    prefs.edit().putLong("connected_since", now).apply()
+                }
+            }
+            ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED,
+            ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET,
+            ConnectionStatus.LEVEL_START,
+            ConnectionStatus.LEVEL_VPNPAUSED,
+            ConnectionStatus.LEVEL_WAITING_FOR_USER_INPUT -> {
+                if (phaseState.value != UiPhase.Stopping &&
+                    phaseState.value != UiPhase.Connected
+                ) {
+                    if (phaseState.value != UiPhase.Connecting) {
+                        connectStartedAt = now
+                    }
+                    phaseState.value = UiPhase.Connecting
+                    scheduleConnectTimeout()
+                }
+            }
+            ConnectionStatus.LEVEL_NOTCONNECTED -> {
+                if (phaseState.value == UiPhase.Connecting &&
+                    now - connectStartedAt < 4000
+                ) {
+                    // Stale replay immediately after tapping connect.
+                    return
+                }
+                finishStopped()
+            }
+            ConnectionStatus.LEVEL_AUTH_FAILED -> {
+                finishStopped()
+                errorState.value = "خطا در احراز هویت سرور"
+            }
+            ConnectionStatus.LEVEL_NONETWORK -> {
+                finishStopped()
+                errorState.value = "شبکه در دسترس نیست"
+            }
+            ConnectionStatus.UNKNOWN_LEVEL -> Unit
+        }
+    }
+
+    private fun finishStopped() {
+        mainHandler.removeCallbacks(connectTimeout)
+        mainHandler.removeCallbacks(stopCheck)
+        disconnectPending = false
+        phaseState.value = UiPhase.Idle
+        connectedUuidState.value = null
+        connectedSinceState.longValue = 0L
+        rateInState.longValue = 0L
+        rateOutState.longValue = 0L
+        prefs.edit().remove("connected_since").apply()
+    }
+
+    private fun scheduleConnectTimeout() {
+        mainHandler.removeCallbacks(connectTimeout)
+        mainHandler.postDelayed(connectTimeout, 45000)
     }
 
     // ------------------------------------------------------------------
@@ -197,15 +488,16 @@ open class NotImplemented : ComponentActivity() {
     // ------------------------------------------------------------------
 
     private fun importProfilesIfNeeded() {
+        val appContext = applicationContext
         Thread {
             try {
-                val pm = ProfileManager.getInstance(this)
+                val pm = ProfileManager.getInstance(appContext)
                 var changed = false
-                for (server in KFZ_SERVERS) {
+                for (server in MUSE_SERVERS) {
                     if (pm.getProfileByName(server.displayName) == null) {
                         try {
                             val parser = ConfigParser()
-                            assets.open("kfz_profiles/" + server.asset).use { input ->
+                            appContext.assets.open("kfz_profiles/" + server.asset).use { input ->
                                 parser.parseConfig(InputStreamReader(input, Charsets.UTF_8))
                             }
                             val profile = parser.convertProfile()
@@ -213,339 +505,1087 @@ open class NotImplemented : ComponentActivity() {
                             pm.addProfile(profile)
                             changed = true
                         } catch (e: Exception) {
-                            VpnStatus.logException("KFZ import failed: " + server.asset, e)
+                            VpnStatus.logException("VPN MUSE import failed: " + server.asset, e)
                         }
                     }
                 }
-                if (changed) {
-                    pm.saveProfileList(this)
-                }
+                if (changed) pm.saveProfileList(appContext)
             } catch (e: Exception) {
-                VpnStatus.logException("KFZ import failed", e)
+                VpnStatus.logException("VPN MUSE import failed", e)
             }
-            refreshProfiles()
+            mainHandler.post { if (!isDestroyed) refreshProfiles() }
         }.start()
     }
 
     private fun refreshProfiles() {
-        val pm = ProfileManager.getInstance(this)
-        val list = KFZ_SERVERS.mapNotNull { server -> pm.getProfileByName(server.displayName) }
-        runOnUiThread { profilesState.value = list }
+        try {
+            val pm = ProfileManager.getInstance(applicationContext)
+            profilesState.value =
+                MUSE_SERVERS.mapNotNull { server -> pm.getProfileByName(server.displayName) }
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+        }
     }
 
     // ------------------------------------------------------------------
-    // Connect / disconnect — mirrors the core's own LaunchVPN /
-    // DisconnectVPN activities.
+    // Connect / switch / disconnect
     // ------------------------------------------------------------------
 
-    private fun onConnectButton() {
-        val level = levelState.value
-        if (level == ConnectionStatus.LEVEL_CONNECTED ||
-            level == ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED ||
-            level == ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET ||
-            level == ConnectionStatus.LEVEL_START
-        ) {
-            disconnect()
-        } else {
-            val profile = currentSelectedProfile() ?: profilesState.value.firstOrNull()
-            if (profile != null) {
-                connectTo(profile)
+    private fun onMainButton() {
+        // The button must ALWAYS respond, whatever the core last said.
+        when (phaseState.value) {
+            UiPhase.Connecting, UiPhase.Connected, UiPhase.Stopping -> disconnectInternal()
+            UiPhase.Idle -> {
+                val profile = currentSelectedProfile() ?: profilesState.value.firstOrNull()
+                if (profile != null) {
+                    connectTo(profile)
+                } else {
+                    errorState.value = "سرورها هنوز آماده نشده‌اند؛ چند لحظه صبر کنید"
+                    refreshProfiles()
+                }
             }
+        }
+    }
+
+    private fun onServerTap(profile: VpnProfile) {
+        val activeUuid = connectedUuidState.value ?: selectedUuidState.value
+        val isSame = profile.uuidString == activeUuid
+        if (isSame && phaseState.value != UiPhase.Idle) {
+            disconnectInternal()
+        } else {
+            connectTo(profile)
         }
     }
 
     private fun currentSelectedProfile(): VpnProfile? {
         val profiles = profilesState.value
-        val connected = profiles.firstOrNull { it.uuidString == connectedUuidState.value }
-        if (connected != null) return connected
-        return profiles.firstOrNull { it.uuidString == selectedUuidState.value }
+        return profiles.firstOrNull { it.uuidString == connectedUuidState.value }
+            ?: profiles.firstOrNull { it.uuidString == selectedUuidState.value }
     }
 
     private fun connectTo(profile: VpnProfile) {
+        generation++
         selectedUuidState.value = profile.uuidString
         prefs.edit().putString("selected_uuid", profile.uuidString).apply()
+        errorState.value = null
 
-        // Same permission flow as the core's LaunchVPN activity.
-        val prepareIntent = VpnService.prepare(this)
-        if (prepareIntent != null) {
-            pendingProfile = profile
-            vpnPermissionLauncher.launch(prepareIntent)
-        } else {
-            VPNLaunchHelper.startOpenVpn(profile, baseContext, "KFZ VPN", true)
+        // v1 started profiles without the core's own sanity check
+        // (LaunchVPN does this). Profiles without a private key now
+        // fail here with a clear message instead of dying inside
+        // the native process.
+        val check = try {
+            profile.checkProfile(this)
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+            R.string.config_error_found
+        }
+        if (check != R.string.no_error_found) {
+            phaseState.value = UiPhase.Idle
+            errorState.value = if (check == R.string.missing_certificates) {
+                "این سرور کلید خصوصی ندارد و قابل اتصال نیست"
+            } else {
+                "کانفیگ این سرور کامل نیست و قابل اتصال نیست"
+            }
+            return
+        }
+
+        phaseState.value = UiPhase.Connecting
+        connectStartedAt = System.currentTimeMillis()
+        scheduleConnectTimeout()
+
+        try {
+            val prepareIntent = VpnService.prepare(this)
+            if (prepareIntent != null) {
+                pendingProfile = profile
+                vpnPermissionLauncher.launch(prepareIntent)
+            } else {
+                startProfileSafely(profile)
+            }
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+            mainHandler.removeCallbacks(connectTimeout)
+            phaseState.value = UiPhase.Idle
+            errorState.value = "شروع اتصال ناموفق بود؛ دوباره تلاش کنید"
         }
     }
 
-    private fun disconnect() {
-        // Same mechanism as the core's DisconnectVPN activity:
-        // bind to OpenVPNService and call stopVPN(false) on its
-        // internal binder, and mark the profile disconnected.
-        ProfileManager.setConnectedVpnProfileDisconnected(this)
-        val intent = Intent(this, OpenVPNService::class.java)
-        intent.action = OpenVPNService.START_SERVICE
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                try {
-                    IOpenVPNServiceInternal.Stub.asInterface(binder)?.stopVPN(false)
-                } catch (e: RemoteException) {
-                    VpnStatus.logException(e)
-                }
-                try {
-                    unbindService(this)
-                } catch (e: Exception) {
-                    // already unbound
-                }
-            }
-
-            override fun onServiceDisconnected(name: ComponentName?) = Unit
-        }
+    private fun startProfileSafely(profile: VpnProfile) {
         try {
-            bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            VPNLaunchHelper.startOpenVpn(profile, baseContext, "VPN MUSE", true)
+        } catch (e: Exception) {
+            // Includes ForegroundServiceStartNotAllowedException and
+            // any native-library problem surfaced synchronously.
+            VpnStatus.logException(e)
+            mainHandler.removeCallbacks(connectTimeout)
+            phaseState.value = UiPhase.Idle
+            errorState.value = "شروع اتصال ناموفق بود؛ دوباره تلاش کنید"
+        }
+    }
+
+    private fun disconnectInternal(preserveError: Boolean = false) {
+        generation++
+        if (!preserveError) errorState.value = null
+        phaseState.value = UiPhase.Stopping
+        stopRequestedAt = System.currentTimeMillis()
+        stopAttempts = 0
+        mainHandler.removeCallbacks(connectTimeout)
+        try {
+            ProfileManager.setConnectedVpnProfileDisconnected(this)
         } catch (e: Exception) {
             VpnStatus.logException(e)
         }
+        requestStopFromService()
+        mainHandler.removeCallbacks(stopCheck)
+        mainHandler.postDelayed(stopCheck, 4000)
+    }
+
+    private fun requestStopFromService() {
+        val current = service
+        if (current != null) {
+            try {
+                val accepted = current.stopVPN(false)
+                if (!accepted) {
+                    // Management thread not up (yet/anymore). Keep the
+                    // pending flag so a fresh binder retries, and let
+                    // the stop check escalate if nothing confirms.
+                    disconnectPending = true
+                }
+            } catch (e: Exception) {
+                // DeadObjectException/RemoteException from a dying
+                // :openvpn process lands here — never crash the UI.
+                VpnStatus.logException(e)
+                service = null
+                disconnectPending = true
+                forceStopFallback()
+            }
+        } else {
+            disconnectPending = true
+            if (!bindRequested) {
+                bindServiceSafely()
+                if (!bindRequested) forceStopFallback()
+            }
+        }
+    }
+
+    private fun forceStopFallback() {
+        // Last resort when the binder is dead or unreachable: ask
+        // Android to destroy the service (its onDestroy stops the
+        // management thread), then rebind so state keeps flowing.
+        try {
+            unbindServiceSafely()
+            val intent = Intent(this, OpenVPNService::class.java)
+            intent.action = OpenVPNService.START_SERVICE
+            stopService(intent)
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+        }
+        mainHandler.postDelayed({
+            if (!isDestroyed) bindServiceSafely()
+        }, 1500)
     }
 }
 
 // ----------------------------------------------------------------------
-// UI (written from scratch for KFZ VPN)
+// UI — dark navy, glowing blue rings, Persian RTL. Written from
+// scratch to match the reference screenshots' visual style.
 // ----------------------------------------------------------------------
 
-private fun kfzDarkColors() = darkColorScheme(
-    primary = Color(0xFF4CAF7D),
-    onPrimary = Color(0xFF06281A),
-    background = Color(0xFF0E1512),
-    onBackground = Color(0xFFE8F0EC),
-    surface = Color(0xFF182420),
-    onSurface = Color(0xFFE8F0EC),
-    surfaceVariant = Color(0xFF22332C),
-    onSurfaceVariant = Color(0xFFB9CFC5),
-    error = Color(0xFFE57373),
+private fun museDarkColors() = darkColorScheme(
+    primary = GlowBlue,
+    onPrimary = Color.White,
+    background = BgBottom,
+    onBackground = TextMain,
+    surface = Panel,
+    onSurface = TextMain,
+    surfaceVariant = PanelSoft,
+    onSurfaceVariant = TextSoft,
+    error = Red,
 )
 
 @Composable
-private fun KfzHomeScreen(
-    level: ConnectionStatus,
+private fun MuseApp(
+    phase: UiPhase,
+    coreLevel: ConnectionStatus,
     profiles: List<VpnProfile>,
     selectedUuid: String?,
     connectedUuid: String?,
     bytesIn: Long,
     bytesOut: Long,
+    rateIn: Long,
+    rateOut: Long,
     connectedSince: Long,
-    onConnectButton: () -> Unit,
+    error: String?,
+    onMainButton: () -> Unit,
     onServerTap: (VpnProfile) -> Unit,
 ) {
-    val connected = level == ConnectionStatus.LEVEL_CONNECTED
-    val connecting = level == ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED ||
-        level == ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET ||
-        level == ConnectionStatus.LEVEL_START
-    val failed = level == ConnectionStatus.LEVEL_AUTH_FAILED
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var showServers by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
 
+    BackHandler(enabled = showServers || showAbout) {
+        showServers = false
+        showAbout = false
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(320.dp),
+                drawerContainerColor = Color(0xFF081426),
+                drawerContentColor = TextMain,
+            ) {
+                DrawerContent(
+                    onHome = { scope.launch { drawerState.close() } },
+                    onServers = {
+                        scope.launch { drawerState.close() }
+                        showServers = true
+                    },
+                    onAbout = {
+                        scope.launch { drawerState.close() }
+                        showAbout = true
+                    },
+                )
+            }
+        },
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            HomeContent(
+                phase = phase,
+                coreLevel = coreLevel,
+                profiles = profiles,
+                selectedUuid = selectedUuid,
+                connectedUuid = connectedUuid,
+                bytesIn = bytesIn,
+                bytesOut = bytesOut,
+                rateIn = rateIn,
+                rateOut = rateOut,
+                connectedSince = connectedSince,
+                error = error,
+                onMenu = { scope.launch { drawerState.open() } },
+                onMainButton = onMainButton,
+                onSelectedRow = { showServers = true },
+            )
+            if (showServers) {
+                ServerListOverlay(
+                    phase = phase,
+                    profiles = profiles,
+                    selectedUuid = selectedUuid,
+                    connectedUuid = connectedUuid,
+                    onClose = { showServers = false },
+                    onServerTap = { profile ->
+                        showServers = false
+                        onServerTap(profile)
+                    },
+                )
+            }
+        }
+    }
+
+    if (showAbout) {
+        AlertDialog(
+            onDismissRequest = { showAbout = false },
+            containerColor = Panel,
+            titleContentColor = TextMain,
+            textContentColor = TextSoft,
+            title = { Text("VPN MUSE") },
+            text = {
+                Text(
+                    "نسخهٔ ۱.۰\n" +
+                        "اتصال امن با سرورهای OpenVPN؛ با یک لمس وصل شوید و با لمس سرور دیگر جابه‌جا شوید.\n\n" +
+                        "هستهٔ اتصال بر پایهٔ پروژهٔ متن‌باز ics-openvpn (مجوز GPLv2) است."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showAbout = false }) { Text("بستن") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DrawerContent(
+    onHome: () -> Unit,
+    onServers: () -> Unit,
+    onAbout: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 22.dp, vertical = 30.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ShieldIcon(color = Gold, modifier = Modifier.size(58.dp))
+        Spacer(Modifier.height(12.dp))
+        Text("VPN MUSE", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = TextMain)
+        Spacer(Modifier.height(4.dp))
+        Text("ابزارهای امن شبکه", fontSize = 13.sp, color = TextSoft)
+        Spacer(Modifier.height(26.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(LineBlue.copy(alpha = 0.45f))
+        )
+        Spacer(Modifier.height(18.dp))
+
+        NavigationDrawerItem(
+            label = { Text("خانه", fontSize = 16.sp) },
+            selected = true,
+            onClick = onHome,
+            icon = { MiniGlyph("⌂", GlowBlue) },
+            colors = NavigationDrawerItemDefaults.colors(
+                selectedContainerColor = Color(0xFF12365E),
+                selectedTextColor = TextMain,
+                selectedIconColor = BrightBlue,
+                unselectedTextColor = TextSoft,
+            ),
+            modifier = Modifier.height(58.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        NavigationDrawerItem(
+            label = { Text("انتخاب سرور", fontSize = 16.sp) },
+            selected = false,
+            onClick = onServers,
+            icon = { MiniGlyph("◎", TextSoft) },
+            colors = NavigationDrawerItemDefaults.colors(
+                unselectedContainerColor = Color.Transparent,
+                unselectedTextColor = TextSoft,
+            ),
+            modifier = Modifier.height(58.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        NavigationDrawerItem(
+            label = { Text("دربارهٔ برنامه", fontSize = 16.sp) },
+            selected = false,
+            onClick = onAbout,
+            icon = { MiniGlyph("ⓘ", TextSoft) },
+            colors = NavigationDrawerItemDefaults.colors(
+                unselectedContainerColor = Color.Transparent,
+                unselectedTextColor = TextSoft,
+            ),
+            modifier = Modifier.height(58.dp),
+        )
+
+        Spacer(Modifier.weight(1f))
+        Text("نسخهٔ ۱.۰", fontSize = 12.sp, color = TextSoft)
+    }
+}
+
+@Composable
+private fun HomeContent(
+    phase: UiPhase,
+    coreLevel: ConnectionStatus,
+    profiles: List<VpnProfile>,
+    selectedUuid: String?,
+    connectedUuid: String?,
+    bytesIn: Long,
+    bytesOut: Long,
+    rateIn: Long,
+    rateOut: Long,
+    connectedSince: Long,
+    error: String?,
+    onMenu: () -> Unit,
+    onMainButton: () -> Unit,
+    onSelectedRow: () -> Unit,
+) {
     val connectedProfile = profiles.firstOrNull { it.uuidString == connectedUuid }
     val selectedProfile = connectedProfile
         ?: profiles.firstOrNull { it.uuidString == selectedUuid }
         ?: profiles.firstOrNull()
+    val selectedServer = MUSE_SERVERS.firstOrNull { it.displayName == selectedProfile?.name }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(connected) {
-        while (connected) {
+    LaunchedEffect(phase) {
+        while (phase == UiPhase.Connected) {
             nowMs = System.currentTimeMillis()
             delay(1000)
         }
     }
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .background(
+                Brush.verticalGradient(listOf(BgTop, BgBottom))
+            )
     ) {
-        item {
-            Spacer(Modifier.height(28.dp))
-            Text(
-                text = "KFZ VPN",
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "سرور را انتخاب کنید؛ با یک لمس وصل شوید",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(30.dp))
+        BottomDots(modifier = Modifier.align(Alignment.BottomCenter))
 
-            // Big connect / disconnect button
-            val buttonColor = when {
-                connected -> Color(0xFF2E9E63)
-                failed -> Color(0xFFB03A3A)
-                connecting -> Color(0xFF8A6D2F)
-                else -> Color(0xFF3A4A44)
-            }
-            Box(
-                modifier = Modifier
-                    .size(190.dp)
-                    .clip(CircleShape)
-                    .background(buttonColor)
-                    .clickable { onConnectButton() },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (connecting) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(90.dp))
-                } else {
-                    Text(
-                        text = if (connected) "قطع اتصال" else "اتصال",
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(18.dp))
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable { onMenu() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MenuIcon()
                 }
             }
-            Spacer(Modifier.height(16.dp))
+
             Text(
-                text = statusText(level, connectedProfile, selectedProfile),
-                fontSize = 15.sp,
-                color = if (failed) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurface,
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = BrightBlue)) { append("VPN ") }
+                    withStyle(SpanStyle(color = TextMain)) { append("MUSE") }
+                },
+                fontSize = 34.sp,
+                fontWeight = FontWeight.ExtraBold,
+                style = TextStyle(
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = GlowBlue.copy(alpha = 0.85f),
+                        blurRadius = 22f,
+                    )
+                ),
+            )
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .width(190.dp)
+                    .height(2.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, BrightBlue, Color.Transparent)
+                        )
+                    )
+            )
+            Spacer(Modifier.height(34.dp))
+
+            PowerButton(phase = phase, onClick = onMainButton)
+
+            Spacer(Modifier.height(34.dp))
+            Text(
+                text = when (phase) {
+                    UiPhase.Connected -> "متصل است"
+                    UiPhase.Connecting -> "در حال اتصال…"
+                    UiPhase.Stopping -> "در حال قطع اتصال…"
+                    UiPhase.Idle -> "وصل نیست"
+                },
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = when (phase) {
+                    UiPhase.Connected -> Green
+                    UiPhase.Idle -> BrightBlue
+                    else -> BrightBlue
+                },
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = when {
+                    error != null -> error
+                    phase == UiPhase.Connected -> {
+                        val name = connectedProfile?.name ?: selectedProfile?.name ?: ""
+                        val duration =
+                            if (connectedSince > 0) formatDuration(nowMs - connectedSince) else "۰۰:۰۰"
+                        "متصل به $name  •  $duration"
+                    }
+                    phase == UiPhase.Connecting -> "برای لغو اتصال، دکمه را بزن"
+                    phase == UiPhase.Stopping -> "چند لحظه صبر کن"
+                    coreLevel == ConnectionStatus.LEVEL_VPNPAUSED -> "اتصال موقتاً متوقف است"
+                    profiles.isEmpty() -> "در حال آماده‌سازی سرورها…"
+                    else -> "برای وصل شدن، دکمه رو بزن"
+                },
+                fontSize = 14.sp,
+                color = if (error != null) Red else TextSoft,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(Modifier.height(22.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onSelectedRow() }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(if (phase == UiPhase.Connected) Green else GlowBlue)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("انتخاب‌شده", fontSize = 15.sp, color = TextSoft)
+                Spacer(Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(LineBlue)
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = ((selectedServer?.flag ?: "🌐") + "  " +
+                        (selectedProfile?.name ?: "در حال آماده‌سازی")),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BrightBlue,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("‹", fontSize = 24.sp, color = BrightBlue)
+            }
+
+            Spacer(Modifier.height(18.dp))
+            val showTraffic = phase == UiPhase.Connected || phase == UiPhase.Connecting
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                TrafficCard(
+                    title = "دانلود",
+                    bytes = if (showTraffic) bytesIn else 0L,
+                    rate = if (showTraffic) rateIn else 0L,
+                    down = true,
+                    modifier = Modifier.weight(1f),
+                )
+                TrafficCard(
+                    title = "آپلود",
+                    bytes = if (showTraffic) bytesOut else 0L,
+                    rate = if (showTraffic) rateOut else 0L,
+                    down = false,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+            FeatureCard()
+            Spacer(Modifier.height(42.dp))
+        }
+    }
+}
+
+@Composable
+private fun PowerButton(phase: UiPhase, onClick: () -> Unit) {
+    val transition = rememberInfiniteTransition(label = "rings")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "rotation",
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse",
+    )
+
+    val ringColor = when (phase) {
+        UiPhase.Connected -> Green
+        UiPhase.Stopping -> Gold
+        else -> GlowBlue
+    }
+
+    Box(
+        modifier = Modifier
+            .size(308.dp)
+            .clip(CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxR = size.minDimension / 2f
+
+            // Soft outer glow.
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        ringColor.copy(alpha = 0.20f * pulse),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                    radius = maxR,
+                ),
+                radius = maxR,
+                center = center,
+            )
+            // Concentric rings, like the reference.
+            val rings = listOf(
+                Triple(0.99f, 2f, 0.16f),
+                Triple(0.94f, 5f, 0.28f),
+                Triple(0.885f, 10f, 0.42f),
+                Triple(0.825f, 3f, 0.95f),
+                Triple(0.79f, 14f, 0.30f),
+            )
+            for ((fraction, width, alpha) in rings) {
+                drawCircle(
+                    color = ringColor.copy(alpha = alpha),
+                    radius = maxR * fraction,
+                    center = center,
+                    style = Stroke(width = width),
+                )
+            }
+            // Bright arc travelling on the main ring.
+            drawArc(
+                color = BrightBlue.copy(alpha = 0.95f),
+                startAngle = if (phase == UiPhase.Connecting) rotation else 18f,
+                sweepAngle = if (phase == UiPhase.Connecting) 105f else 62f,
+                useCenter = false,
+                topLeft = Offset(center.x - maxR * 0.825f, center.y - maxR * 0.825f),
+                size = Size(maxR * 1.65f, maxR * 1.65f),
+                style = Stroke(width = 5f, cap = StrokeCap.Round),
+            )
+            // Inner disc.
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF10233C), Color(0xFF050D1A)),
+                    center = center,
+                    radius = maxR * 0.76f,
+                ),
+                radius = maxR * 0.76f,
+                center = center,
+            )
+            drawCircle(
+                color = LineBlue.copy(alpha = 0.65f),
+                radius = maxR * 0.76f,
+                center = center,
+                style = Stroke(width = 1.5f),
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            PowerIcon(
+                color = if (phase == UiPhase.Connected) Green else BrightBlue,
+                modifier = Modifier.size(76.dp),
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = when (phase) {
+                    UiPhase.Connected -> "قطع اتصال"
+                    UiPhase.Connecting -> "لغو اتصال"
+                    UiPhase.Stopping -> "در حال قطع"
+                    UiPhase.Idle -> "اتصال"
+                },
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (phase == UiPhase.Connected) Green else BrightBlue,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrafficCard(
+    title: String,
+    bytes: Long,
+    rate: Long,
+    down: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val (number, unit) = formatBytesParts(bytes)
+    Box(
+        modifier = modifier
+            .height(128.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Panel.copy(alpha = 0.88f))
+            .border(1.dp, LineBlue.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
+            .padding(16.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Text(title, fontSize = 14.sp, color = TextSoft)
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF102A47))
+                        .border(1.dp, LineBlue, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ArrowIcon(down = down, color = BrightBlue, modifier = Modifier.size(24.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = number,
+                    fontSize = 31.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = BrightBlue,
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(unit, fontSize = 14.sp, color = TextSoft)
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(
+                text = formatRate(rate),
+                fontSize = 12.sp,
+                color = TextSoft,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeatureCard() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Panel.copy(alpha = 0.88f))
+            .border(1.dp, LineBlue.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+            .padding(vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FeatureItem("امن", "رمزگذاری‌شده", FeatureKind.Shield, Modifier.weight(1f))
+        FeatureDivider()
+        FeatureItem("سریع", "بهینه", FeatureKind.Bolt, Modifier.weight(1f))
+        FeatureDivider()
+        FeatureItem("پایدار", "قابل‌اعتماد", FeatureKind.Wifi, Modifier.weight(1f))
+    }
+}
+
+private enum class FeatureKind { Shield, Bolt, Wifi }
+
+@Composable
+private fun FeatureItem(
+    title: String,
+    subtitle: String,
+    kind: FeatureKind,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        when (kind) {
+            FeatureKind.Shield -> ShieldIcon(BrightBlue, Modifier.size(34.dp))
+            FeatureKind.Bolt -> BoltIcon(BrightBlue, Modifier.size(34.dp))
+            FeatureKind.Wifi -> WifiIcon(BrightBlue, Modifier.size(34.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
+        Spacer(Modifier.height(3.dp))
+        Text(subtitle, fontSize = 11.sp, color = TextSoft)
+    }
+}
+
+@Composable
+private fun FeatureDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(58.dp)
+            .background(LineBlue.copy(alpha = 0.55f))
+    )
+}
+
+@Composable
+private fun ServerListOverlay(
+    phase: UiPhase,
+    profiles: List<VpnProfile>,
+    selectedUuid: String?,
+    connectedUuid: String?,
+    onClose: () -> Unit,
+    onServerTap: (VpnProfile) -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = BgBottom.copy(alpha = 0.98f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 22.dp),
+        ) {
+            Spacer(Modifier.height(24.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "انتخاب سرور",
+                    fontSize = 25.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextMain,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(PanelSoft)
+                        .border(1.dp, LineBlue, CircleShape)
+                        .clickable { onClose() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("✕", fontSize = 19.sp, color = TextMain)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "روی هر سرور بزنید تا وصل شوید یا سرور عوض شود",
+                fontSize = 13.sp,
+                color = TextSoft,
             )
             Spacer(Modifier.height(20.dp))
 
-            if (connected) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    ),
+            if (profiles.isEmpty()) {
+                Text("در حال آماده‌سازی سرورها…", color = TextSoft)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "متصل به: " + (connectedProfile?.name ?: "—"),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                        )
-                        Spacer(Modifier.height(8.dp))
+                    items(profiles, key = { it.uuidString }) { profile ->
+                        val server = MUSE_SERVERS.firstOrNull { it.displayName == profile.name }
+                        val isActive = phase == UiPhase.Connected &&
+                            profile.uuidString == connectedUuid
+                        val isSelected = profile.uuidString == selectedUuid || isActive
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(
+                                    if (isActive) Color(0xFF0D2E2A)
+                                    else if (isSelected) Color(0xFF12365E)
+                                    else Panel
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isActive) Green.copy(alpha = 0.75f)
+                                    else if (isSelected) GlowBlue
+                                    else LineBlue.copy(alpha = 0.6f),
+                                    RoundedCornerShape(22.dp),
+                                )
+                                .clickable { onServerTap(profile) }
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(text = "⬇ دانلود: " + formatBytes(bytesIn), fontSize = 13.sp)
-                            Text(text = "⬆ آپلود: " + formatBytes(bytesOut), fontSize = 13.sp)
+                            Text(server?.flag ?: "🌐", fontSize = 31.sp)
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    profile.name,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextMain,
+                                )
+                                Text(
+                                    when {
+                                        isActive -> "سرور فعال"
+                                        isSelected -> "انتخاب‌شده"
+                                        else -> "برای اتصال لمس کنید"
+                                    },
+                                    fontSize = 12.sp,
+                                    color = if (isActive) Green else TextSoft,
+                                )
+                            }
+                            if (isActive) {
+                                Text("● متصل", color = Green, fontWeight = FontWeight.Bold)
+                            } else {
+                                Text("‹", fontSize = 28.sp, color = BrightBlue)
+                            }
                         }
-                        Spacer(Modifier.height(4.dp))
-                        val duration = if (connectedSince > 0) nowMs - connectedSince else 0L
-                        Text(
-                            text = "مدت اتصال: " + formatDuration(duration),
-                            fontSize = 13.sp,
-                        )
                     }
+                    item { Spacer(Modifier.height(28.dp)) }
                 }
-                Spacer(Modifier.height(20.dp))
             }
+        }
+    }
+}
 
-            Text(
-                text = "سرورها",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.fillMaxWidth(),
+// ----------------------------------------------------------------------
+// Small hand-drawn icons (no icon-font dependency, nothing copied).
+// ----------------------------------------------------------------------
+
+@Composable
+private fun MiniGlyph(text: String, color: Color) {
+    Text(text, fontSize = 23.sp, color = color, textAlign = TextAlign.Center)
+}
+
+@Composable
+private fun MenuIcon() {
+    Canvas(modifier = Modifier.size(28.dp)) {
+        val y1 = size.height * 0.28f
+        val y2 = size.height * 0.50f
+        val y3 = size.height * 0.72f
+        for (y in listOf(y1, y2, y3)) {
+            drawLine(
+                color = TextMain,
+                start = Offset(size.width * 0.12f, y),
+                end = Offset(size.width * 0.88f, y),
+                strokeWidth = 3.2f,
+                cap = StrokeCap.Round,
             )
-            Spacer(Modifier.height(10.dp))
         }
+    }
+}
 
-        if (profiles.isEmpty()) {
-            item {
-                Text(
-                    text = "در حال آماده‌سازی سرورها…",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(24.dp))
-            }
+@Composable
+private fun PowerIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = size.minDimension * 0.075f
+        val inset = size.minDimension * 0.16f
+        drawArc(
+            color = color,
+            startAngle = -52f,
+            sweepAngle = 284f,
+            useCenter = false,
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - inset * 2, size.height - inset * 2),
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width / 2f, size.height * 0.08f),
+            end = Offset(size.width / 2f, size.height * 0.48f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun ArrowIcon(down: Boolean, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val top = size.height * 0.16f
+        val bottom = size.height * 0.84f
+        val head = size.width * 0.28f
+        if (down) {
+            drawLine(color, Offset(cx, top), Offset(cx, bottom), 3.4f, StrokeCap.Round)
+            drawLine(color, Offset(cx - head, bottom - head), Offset(cx, bottom), 3.4f, StrokeCap.Round)
+            drawLine(color, Offset(cx + head, bottom - head), Offset(cx, bottom), 3.4f, StrokeCap.Round)
         } else {
-            items(profiles, key = { it.uuidString }) { profile ->
-                val server = KFZ_SERVERS.firstOrNull { it.displayName == profile.name }
-                val isActive = connected && profile.uuidString == connectedUuid
-                val isSelected = profile.uuidString == selectedProfile?.uuidString
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clickable { onServerTap(profile) },
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isActive || isSelected) {
-                            Color(0xFF1E4634)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(text = server?.flag ?: "🌐", fontSize = 28.sp)
-                        Spacer(Modifier.size(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = profile.name,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = server?.source ?: "",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (isActive) {
-                            Text(
-                                text = "● متصل",
-                                color = Color(0xFF7BE0A3),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        } else if (isSelected) {
-                            Text(
-                                text = "انتخاب‌شده",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-                }
-            }
-            item { Spacer(Modifier.height(24.dp)) }
+            drawLine(color, Offset(cx, bottom), Offset(cx, top), 3.4f, StrokeCap.Round)
+            drawLine(color, Offset(cx - head, top + head), Offset(cx, top), 3.4f, StrokeCap.Round)
+            drawLine(color, Offset(cx + head, top + head), Offset(cx, top), 3.4f, StrokeCap.Round)
         }
     }
 }
 
-private fun statusText(
-    level: ConnectionStatus,
-    connectedProfile: VpnProfile?,
-    selectedProfile: VpnProfile?,
-): String = when (level) {
-    ConnectionStatus.LEVEL_CONNECTED ->
-        "متصل به " + (connectedProfile?.name ?: selectedProfile?.name ?: "")
-    ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED,
-    ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET,
-    ConnectionStatus.LEVEL_START -> "در حال اتصال…"
-    ConnectionStatus.LEVEL_AUTH_FAILED -> "خطا در احراز هویت سرور"
-    ConnectionStatus.LEVEL_NONETWORK -> "شبکه در دسترس نیست"
-    ConnectionStatus.LEVEL_VPNPAUSED -> "اتصال موقتاً متوقف است"
-    ConnectionStatus.LEVEL_WAITING_FOR_USER_INPUT -> "نیازمند اقدام شما"
-    else -> {
-        val name = selectedProfile?.name
-        if (name != null) "قطع — سرور انتخاب‌شده: $name" else "قطع"
+@Composable
+private fun ShieldIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.06f)
+            lineTo(w * 0.84f, h * 0.18f)
+            lineTo(w * 0.84f, h * 0.48f)
+            cubicTo(w * 0.84f, h * 0.74f, w * 0.68f, h * 0.88f, w * 0.50f, h * 0.96f)
+            cubicTo(w * 0.32f, h * 0.88f, w * 0.16f, h * 0.74f, w * 0.16f, h * 0.48f)
+            lineTo(w * 0.16f, h * 0.18f)
+            close()
+        }
+        drawPath(path, color, style = Stroke(width = w * 0.075f, cap = StrokeCap.Round))
+        val check = Path().apply {
+            moveTo(w * 0.34f, h * 0.50f)
+            lineTo(w * 0.46f, h * 0.62f)
+            lineTo(w * 0.68f, h * 0.36f)
+        }
+        drawPath(check, color, style = Stroke(width = w * 0.075f, cap = StrokeCap.Round))
     }
 }
 
-private fun formatBytes(bytes: Long): String = when {
-    bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-    bytes < 1024 * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-    else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+@Composable
+private fun BoltIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.56f, h * 0.04f)
+            lineTo(w * 0.24f, h * 0.54f)
+            lineTo(w * 0.46f, h * 0.54f)
+            lineTo(w * 0.38f, h * 0.96f)
+            lineTo(w * 0.78f, h * 0.42f)
+            lineTo(w * 0.54f, h * 0.42f)
+            close()
+        }
+        drawPath(path, color)
+    }
+}
+
+@Composable
+private fun WifiIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val center = Offset(size.width / 2f, size.height * 0.78f)
+        for (fraction in listOf(0.34f, 0.58f, 0.82f)) {
+            val r = size.minDimension * fraction
+            drawArc(
+                color = color,
+                startAngle = 205f,
+                sweepAngle = 130f,
+                useCenter = false,
+                topLeft = Offset(center.x - r, center.y - r),
+                size = Size(r * 2, r * 2),
+                style = Stroke(width = size.minDimension * 0.075f, cap = StrokeCap.Round),
+            )
+        }
+        drawCircle(color, radius = size.minDimension * 0.07f, center = center)
+    }
+}
+
+@Composable
+private fun BottomDots(modifier: Modifier = Modifier) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(54.dp)
+    ) {
+        // Deterministic dotted wave along the bottom, as in the reference.
+        var i = 0
+        while (i < 150) {
+            val x = (i * 37 % 1000) / 1000f * size.width
+            val wave = sin((x / size.width) * 9.0).toFloat()
+            val y = size.height * (0.55f + 0.30f * wave) +
+                ((i * 53 % 17) - 8) * 1.4f
+            val r = 1.2f + (i % 4) * 0.75f
+            drawCircle(
+                color = GlowBlue.copy(alpha = 0.24f + (i % 5) * 0.11f),
+                radius = r,
+                center = Offset(x, y.coerceIn(2f, size.height - 2f)),
+            )
+            i++
+        }
+        // A few brighter sparkles.
+        var j = 0
+        while (j < 26) {
+            val x = (j * 83 % 1000) / 1000f * size.width
+            val y = size.height * (0.35f + (j % 5) * 0.11f)
+            drawCircle(BrightBlue.copy(alpha = 0.75f), radius = 1.8f, center = Offset(x, y))
+            j++
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// Formatting helpers
+// ----------------------------------------------------------------------
+
+private fun formatBytesParts(bytes: Long): Pair<String, String> = when {
+    bytes < 1024 -> bytes.toString() to "B"
+    bytes < 1024 * 1024 ->
+        String.format(Locale.US, "%.1f", bytes / 1024.0) to "KB"
+    bytes < 1024L * 1024 * 1024 ->
+        String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0)) to "MB"
+    else ->
+        String.format(Locale.US, "%.2f", bytes / (1024.0 * 1024.0 * 1024.0)) to "GB"
+}
+
+private fun formatRate(bytesPerSecond: Long): String {
+    val (number, unit) = formatBytesParts(bytesPerSecond)
+    return "$number $unit/s"
 }
 
 private fun formatDuration(ms: Long): String {
-    val totalSec = ms / 1000
+    val totalSec = (ms / 1000).coerceAtLeast(0)
     val h = totalSec / 3600
     val m = (totalSec % 3600) / 60
     val s = totalSec % 60
