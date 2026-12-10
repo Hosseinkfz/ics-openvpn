@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ~ KFZ VPN: skeleton source-set override of the app label.
+  ~ Flavor source-set resources take precedence over main's
+  ~ "@string/app = OpenVPN for Android".
+  -->
+<resources>
+    <string name="app">KFZ VPN</string>
+</resources>
