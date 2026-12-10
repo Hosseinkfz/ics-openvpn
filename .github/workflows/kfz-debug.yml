@@ -1,12 +1,19 @@
-# KFZ VPN — debug build on GitHub Actions (cloud build)
+# VPN MUSE — signed release build on GitHub Actions (cloud build).
+# Runs on GitHub's servers, so the local sandbox Gradle block does not apply.
+# Trigger manually from the Actions tab after pushing this fork to GitHub.
+# The release APK is built here and signed locally afterwards with the
+# persistent VPN MUSE keystore (kept off GitHub on purpose).
 name: KFZ Debug Build
+
 permissions:
   contents: read
+
 on:
   workflow_dispatch:
+
 jobs:
-  build-debug:
-    name: "Debug SkeletonOvpn2"
+  build-release:
+    name: "Release SkeletonOvpn2"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the code
@@ -25,10 +32,10 @@ jobs:
         run: |
           sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;30.0.14904198"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.14904198" >> "$GITHUB_ENV"
-      - name: Build debug APK (skeleton + ovpn2)
-        run: ./gradlew assembleSkeletonOvpn2Debug --stacktrace
-      - name: Upload debug APK
+      - name: Build release APK (skeleton + ovpn2)
+        run: ./gradlew assembleSkeletonOvpn2Release --stacktrace
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: kfz-vpn-skeletonOvpn2-debug
-          path: main/build/outputs/apk/skeletonOvpn2/debug/*.apk
+          name: vpn-muse-release
+          path: main/build/outputs/apk/skeletonOvpn2/release/*.apk
