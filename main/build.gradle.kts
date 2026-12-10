@@ -26,7 +26,7 @@ android {
         buildConfig = true
     }
     namespace = "de.blinkt.openvpn"
-    compileSdk = 37
+    compileSdk = 36
     //compileSdkPreview = "UpsideDownCake"
 
     // Also update runcoverity.sh
@@ -34,10 +34,13 @@ android {
 
     defaultConfig {
         minSdk = 23
-        targetSdk = 37
+        targetSdk = 36
         //targetSdkPreview = "UpsideDownCake"
         versionCode = 225
         versionName = "0.7.69"
+ndk {
+abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+}
         externalNativeBuild {
             cmake {
                 //arguments+= "-DCMAKE_VERBOSE_MAKEFILE=1"
