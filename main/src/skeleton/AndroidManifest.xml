@@ -6,10 +6,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <application tools:ignore="AllowBackup,GoogleAppIndexingWarning">
+    <application
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app"
+        tools:replace="android:icon,android:roundIcon,android:label"
+        tools:ignore="AllowBackup,GoogleAppIndexingWarning">
         <activity
                 android:exported="true"
             android:name=".activities.NotImplemented"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app"
             tools:ignore="ExportedActivity">
             <intent-filter>
