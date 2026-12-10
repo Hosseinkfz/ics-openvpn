@@ -12,6 +12,7 @@
 
 package de.blinkt.openvpn.activities
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -19,7 +20,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -49,6 +52,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -261,6 +265,32 @@ open class NotImplemented : ComponentActivity() {
                 }
             }
         }
+
+    // Android 13+ hides the foreground-service notification unless
+    // POST_NOTIFICATIONS is granted; the app never asked before, so
+    // no notification appeared while connecting. Fire-and-forget:
+    // never block or delay the connection on the answer.
+    private var notificationPermissionAsked = false
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (notificationPermissionAsked) return
+        notificationPermissionAsked = true
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(
+                    Manifest.permission.POST_NOTIFICATIONS
+                )
+            }
+        } catch (e: Exception) {
+            VpnStatus.logException(e)
+        }
+    }
 
     private val stateListener = object : VpnStatus.StateListener {
         override fun updateState(
@@ -728,6 +758,7 @@ open class NotImplemented : ComponentActivity() {
             errorState.value = "در حال آماده‌سازی سرورها؛ چند لحظه صبر کنید"
             return
         }
+        requestNotificationPermissionIfNeeded()
         generation++
         selectedUuidState.value = profile.uuidString
         prefs.edit()
@@ -995,7 +1026,7 @@ private fun MuseApp(
             title = { Text("VPN MUSE") },
             text = {
                 Text(
-                    "نسخهٔ ۱.۲\n" +
+                    "نسخهٔ ۱.۳\n" +
                         "اتصال امن با سرورهای OpenVPN؛ با یک لمس وصل شوید و با لمس سرور دیگر جابه‌جا شوید.\n\n" +
                         "هستهٔ اتصال بر پایهٔ پروژهٔ متن‌باز ics-openvpn (مجوز GPLv2) است."
                 )
@@ -1072,7 +1103,7 @@ private fun DrawerContent(
         )
 
         Spacer(Modifier.weight(1f))
-        Text("نسخهٔ ۱.۲", fontSize = 12.sp, color = TextSoft)
+        Text("نسخهٔ ۱.۳", fontSize = 12.sp, color = TextSoft)
     }
 }
 
@@ -1118,10 +1149,14 @@ private fun HomeContent(
     ) {
         BottomDots(modifier = Modifier.align(Alignment.BottomCenter))
 
+        // Fixed header (menu, log button, title, version) OUTSIDE
+        // the scrollable area: in v1.2 the whole column scrolled
+        // and the user could not find the menu / log buttons.
+        // Only the lower part scrolls now, as a fallback.
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .statusBarsPadding()
                 .padding(horizontal = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1137,9 +1172,8 @@ private fun HomeContent(
                 ) {
                     MenuIcon()
                 }
-                // Log viewer entry, opposite the menu button; same
-                // height as the header row so the fitted layout and
-                // its total height do not change.
+                // Log viewer entry, opposite the menu button.
+                // Deliberately prominent: it is the diagnosis path.
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -1147,10 +1181,15 @@ private fun HomeContent(
                         .background(PanelSoft.copy(alpha = 0.88f))
                         .border(1.dp, LineBlue, RoundedCornerShape(12.dp))
                         .clickable { onLogClick() }
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("لاگ", fontSize = 13.sp, color = BrightBlue)
+                    Text(
+                        "لاگ",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = BrightBlue,
+                    )
                 }
             }
 
@@ -1179,7 +1218,19 @@ private fun HomeContent(
                         )
                     )
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(4.dp))
+            // Visible without scrolling, so the installed version
+            // can be confirmed from any screenshot.
+            Text("نسخهٔ ۱.۳", fontSize = 12.sp, color = TextSoft)
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+            Spacer(Modifier.height(12.dp))
 
             PowerButton(phase = phase, onClick = onMainButton)
 
@@ -1290,6 +1341,7 @@ private fun HomeContent(
             Spacer(Modifier.height(10.dp))
             FeatureCard()
             Spacer(Modifier.height(16.dp))
+            }
         }
     }
 }
@@ -1324,7 +1376,7 @@ private fun PowerButton(phase: UiPhase, onClick: () -> Unit) {
 
     Box(
         modifier = Modifier
-            .size(228.dp)
+            .size(218.dp)
             .clip(CircleShape)
             .clickable { onClick() },
         contentAlignment = Alignment.Center,
