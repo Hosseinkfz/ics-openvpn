@@ -239,7 +239,8 @@ public class OpenVPNService extends VpnService implements StateListener, Callbac
     public void onRevoke() {
         VpnStatus.logError(R.string.permission_revoked);
         final OpenVPNManagement management = mManagement;
-        mCommandHandler.post(() -> management.stopVPN(false));
+        if (management != null)
+            mCommandHandler.post(() -> management.stopVPN(false));
 
         endVpnService();
     }
@@ -813,7 +814,7 @@ public class OpenVPNService extends VpnService implements StateListener, Callbac
     @Override
     public void onDestroy() {
         synchronized (mProcessLock) {
-            if (mProcessThread != null) {
+            if (mProcessThread != null && mManagement != null) {
                 mManagement.stopVPN(true);
             }
         }
