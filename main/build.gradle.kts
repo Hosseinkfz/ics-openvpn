@@ -12,6 +12,16 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// VPN MUSE release signing comes from the environment (GitHub Actions
+// secrets in CI). Nothing secret is committed to the repository.
+val vpnMuseKeystorePath: String? = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val vpnMuseKeystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val vpnMuseKeyAlias: String? = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val vpnMuseKeyPassword: String? = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasVpnMuseSigning: Boolean =
+    vpnMuseKeystorePath != null && vpnMuseKeystorePassword != null &&
+        vpnMuseKeyAlias != null && vpnMuseKeyPassword != null
+
 fun obtainTestBuildType(): String {
     var result = "debug";
 
@@ -35,11 +45,14 @@ android {
     ndkVersion = "30.0.14904198"
 
     defaultConfig {
+        // VPN MUSE has its own package identity (namespace stays
+        // de.blinkt.openvpn so core class/resource references work).
+        applicationId = "com.kfz.vpnmuse"
         minSdk = 23
         targetSdk = 36
         //targetSdkPreview = "UpsideDownCake"
-        versionCode = 225
-        versionName = "0.7.69"
+        versionCode = 226
+        versionName = "1.0"
         externalNativeBuild {
             cmake {
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -74,26 +87,19 @@ android {
 
     signingConfigs {
         create("release") {
-            // ~/.gradle/gradle.properties
-            val keystoreFile: String? = project.findProperty("keystoreFile")?.toString()
-            storeFile = keystoreFile?.let { file(it) }
-            storePassword = project.findProperty("keystorePassword")?.toString()
-            keyPassword = project.findProperty("keystoreAliasPassword")?.toString()
-            keyAlias = project.findProperty("keystoreAlias")?.toString()
+            if (vpnMuseKeystorePath != null) storeFile = file(vpnMuseKeystorePath)
+            storePassword = vpnMuseKeystorePassword
+            keyAlias = vpnMuseKeyAlias
+            keyPassword = vpnMuseKeyPassword
             enableV1Signing = true
             enableV2Signing = true
         }
 
         create("releaseOvpn2") {
-            // ~/.gradle/gradle.properties
-            val keystoreO2File: String? = project.findProperty("keystoreO2File")?.toString()
-            storeFile = keystoreO2File?.let { file(it) }
-            val keystoreO2Password: String? = project.findProperty("keystoreO2Password")?.toString()
-            storePassword = keystoreO2Password
-            val keystoreO2AliasPassword: String? = project.findProperty("keystoreO2AliasPassword")?.toString()
-            keyPassword = keystoreO2AliasPassword
-            val keystoreO2Alias: String? = project.findProperty("keystoreO2Alias")?.toString()
-            keyAlias = keystoreO2Alias
+            if (vpnMuseKeystorePath != null) storeFile = file(vpnMuseKeystorePath)
+            storePassword = vpnMuseKeystorePassword
+            keyAlias = vpnMuseKeyAlias
+            keyPassword = vpnMuseKeyPassword
             enableV1Signing = true
             enableV2Signing = true
         }
@@ -132,7 +138,6 @@ android {
 
         create("ovpn2") {
             dimension = "ovpnimpl"
-            versionNameSuffix = "-o2"
             buildConfigField("boolean", "openvpn3", "false")
         }
     }
@@ -141,6 +146,12 @@ android {
         getByName("release") {
             if (project.hasProperty("icsopenvpnDebugSign")) {
                 logger.warn("property icsopenvpnDebugSign set, using debug signing for release")
+                signingConfig = android.signingConfigs.getByName("debug")
+            } else if (!hasVpnMuseSigning) {
+                // Local convenience only: CI refuses to build without
+                // the signing secrets (see the workflow), so a
+                // debug-signed release can never be published by CI.
+                logger.warn("VPN MUSE signing env not set, using debug signing for release (local only)")
                 signingConfig = android.signingConfigs.getByName("debug")
             } else {
                 productFlavors["ovpn23"].signingConfig = signingConfigs.getByName("release")
